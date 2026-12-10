@@ -1,5 +1,5 @@
---[[ AbyssE :: Auto Trip v21 (compact) ]]
-print("[TRIP] script mulai (v21)")
+--[[ AbyssE :: Auto Trip v22 (compact) ]]
+print("[TRIP] script mulai (v22)")
 local __ok, __err = xpcall(function()
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -27,7 +27,6 @@ Vector3.new(-126.0, -2091.7, -51.8),
 walkRadius      = 3.5,
 paceTimeout     = 90,
 afterFinishWait = { 2, 3 },
-requireGui      = true,
 eventGuiWait    = 6,
 }
 local V = Vector3.new
@@ -54,6 +53,7 @@ local noclipping, zeroHold, loopOn = false, true, false
 local cycles = 0
 local antiAfk = true
 local finished, finishConn = false, nil
+local guiBase = false
 local noclipOrigin = {}
 local curStep, lastPos = 0, nil
 local noclipConn
@@ -349,34 +349,14 @@ local function stepPace(s)
 if not finishConn then hookFinish() end
 local pts = { nearestPoint(s.pos, CFG.paceCandidates), s.pos }
 local i = 1
-finished = false
-local baseShown = guiShown()
 local t0 = os.clock()
-local got, via, eventAt = false, nil, nil
-log(("patroli: GUI awal %s, event %s"):format(
-baseShown and "SUDAH keliatan" or "belum keliatan",
-finishConn and "terhubung" or "TIDAK ketemu"))
+local got, via = false, nil
+log(("patroli: event %s, GUI awal siklus %s"):format(
+finishConn and "terhubung" or "TIDAK ketemu",
+guiBase and "keliatan" or "belum"))
 while alive() and os.clock() - t0 < CFG.paceTimeout do
-if not baseShown and guiShown() then
-got, via = true, "GUI"
-break
-end
-if finished then
-if not CFG.requireGui then
-got, via = true, "event"
-break
-end
-eventAt = eventAt or os.clock()
-if guiShown() then
-got, via = true, "event+GUI"
-break
-end
-if os.clock() - eventAt > CFG.eventGuiWait then
-log("event masuk tapi tulisan belum muncul, lanjut patroli")
-finished = false
-eventAt = nil
-end
-end
+if finished then got, via = true, "event"; break end
+if not guiBase and guiShown() then got, via = true, "GUI"; break end
 local h, r = getHum(), root()
 if not (h and r) then break end
 local tgt = pts[i]
@@ -390,7 +370,11 @@ task.wait(0.25)
 end
 if not alive() then return false, "karakter mati/stop" end
 if got then
-log(("End of Expedition muncul (via %s, %.0f dtk)"):format(via, os.clock() - t0))
+log(("End of Expedition terdeteksi (via %s, %.0f dtk)"):format(via, os.clock() - t0))
+if not guiShown() then
+log("nunggu tulisan muncul")
+waitUntil(guiShown, CFG.eventGuiWait)
+end
 else
 log(("tulisan tidak muncul (timeout %d dtk), lanjut respawn"):format(CFG.paceTimeout))
 end
@@ -604,6 +588,7 @@ end
 while running do
 local failMsg
 finished = false
+guiBase = guiShown()
 for i, s in ipairs(STEPS) do
 if not running then break end
 curStep = i
