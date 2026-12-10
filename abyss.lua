@@ -1,10 +1,12 @@
---[[ AbyssE :: Auto Trip v22 (compact) ]]
-print("[TRIP] script mulai (v22)")
+--[[ AbyssE :: Auto Trip v24 (compact) ]]
+print("[TRIP] script mulai (v24)")
 local __ok, __err = xpcall(function()
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local RS = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 local okVU, VirtualUser = pcall(function() return game:GetService("VirtualUser") end)
 if not okVU then VirtualUser = nil end
 local LP = Players.LocalPlayer
@@ -12,11 +14,12 @@ local CFG = {
 arriveTol      = 30,
 stillTime      = 0.6,
 rideTimeout    = 120,
-endStill       = 2.5,
+endStill       = 6,
 activateDist   = 6.8,
 holdZero       = 0.07,
 noclipOffDelay = 1.5,
 scanRadius     = 30,
+reloadUrl      = "https://raw.githubusercontent.com/ratraGru/AbyssC/refs/heads/main/abyss.lua",
 loopDelay      = 2.5,
 finishEvent    = "TripFinishedEvent",
 finishGui      = "TripFinishGui",
@@ -57,7 +60,7 @@ local guiBase = false
 local noclipOrigin = {}
 local curStep, lastPos = 0, nil
 local noclipConn
-local statusLbl, stepLbl, btnStart, btnNoclip, btnHold, btnLoop, btnAfk
+local statusLbl, stepLbl, btnStart, btnNoclip, btnHold, btnLoop, btnAfk, btnHop
 local function getHum()
 local c = LP.Character
 return c and c:FindFirstChildOfClass("Humanoid")
@@ -77,6 +80,23 @@ table.insert(logLines, t)
 if #logLines > 3 then table.remove(logLines, 1) end
 if statusLbl then statusLbl.Text = table.concat(logLines, "\n") end
 end
+local lastDmg = "-"
+local hpHum, hpConn
+local function hookHealth()
+local h = getHum()
+if not h or h == hpHum then return end
+if hpConn then pcall(function() hpConn:Disconnect() end) end
+hpHum = h
+local prev = h.Health
+hpConn = h.HealthChanged:Connect(function(hp)
+if hp < prev then
+local r = root()
+lastDmg = ("HP %d>%d state=%s y=%s"):format(prev, hp, h:GetState().Name, r and tostring(math.floor(r.Position.Y)) or "?")
+end
+prev = hp
+end)
+end
+
 local function noclipFrame()
 local c = LP.Character
 if not c then return end
@@ -111,6 +131,7 @@ btnHold.BackgroundColor3 = on and Color3.fromRGB(46, 110, 60) or Color3.fromRGB(
 end
 end
 RunService.Heartbeat:Connect(function()
+hookHealth()
 local r = root()
 if not r then return end
 lastPos = r.Position
@@ -259,7 +280,8 @@ pause(0.3)
 if inZone then
 log(("sampai y=%d"):format(math.floor(y)))
 else
-log(("berhenti y=%d (target %d), lanjut"):format(math.floor(y), s.arriveY))
+local hh = getHum()
+log(("berhenti y=%d (target %d, state=%s), lanjut"):format(math.floor(y), s.arriveY, hh and hh:GetState().Name or "?"))
 end
 return "ok"
 end
@@ -522,6 +544,7 @@ btnHold = mkBtn("HOLD0: ON", 30, Color3.fromRGB(46, 110, 60), rowTog)
 btnHold.Size = UDim2.new(0.5, -3, 1, 0)
 btnLoop = mkBtn("LOOP: OFF", 28, Color3.fromRGB(52, 52, 62))
 btnAfk = mkBtn("ANTI-AFK: ON", 28, Color3.fromRGB(46, 110, 60))
+btnHop = mkBtn("SERVER HOP", 28, Color3.fromRGB(40, 70, 120))
 stepLbl = Instance.new("TextLabel")
 stepLbl.Size = UDim2.new(1, 0, 0, 14)
 stepLbl.BackgroundTransparency = 1
@@ -532,7 +555,7 @@ stepLbl.TextXAlignment = Enum.TextXAlignment.Left
 stepLbl.Text = "idle"
 stepLbl.Parent = body
 statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, 0, 0, 56)
+statusLbl.Size = UDim2.new(1, 0, 0, 80)
 statusLbl.BackgroundTransparency = 1
 statusLbl.Font = Enum.Font.Code
 statusLbl.TextSize = 10
@@ -588,6 +611,7 @@ end
 while running do
 local failMsg
 finished = false
+lastDmg = "-"
 guiBase = guiShown()
 for i, s in ipairs(STEPS) do
 if not running then break end
@@ -600,7 +624,7 @@ local y = lastPos and math.floor(lastPos.Y) or "?"
 if not running then
 failMsg = ("dihentikan di step %d (%s)"):format(i, s.label)
 elseif (not h or h.Health <= 0) and not intentional then
-failMsg = ("MATI di step %d (%s), y terakhir=%s"):format(i, s.label, tostring(y))
+failMsg = ("MATI di step %d (%s), y=%s, %s"):format(i, s.label, tostring(y), lastDmg)
 else
 failMsg = ("step %d (%s) gagal: %s"):format(i, s.label, tostring(err))
 end
@@ -671,6 +695,67 @@ log("stop diminta")
 end)
 btnNoclip.Activated:Connect(function() setNoclip(not noclipping) end)
 btnHold.Activated:Connect(function() setZeroHold(not zeroHold) end)
+local hopping = false
+local function hopServer()
+if hopping then return end
+hopping = true
+task.spawn(function()
+local wasRunning, wasLoop = running, loopOn
+local ok, err = pcall(function()
+log("server hop: ambil daftar server...")
+local cands, cursor = {}, ""
+for _ = 1, 3 do
+local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s"):format(game.PlaceId, cursor ~= "" and ("&cursor=" .. cursor) or "")
+local okG, body = pcall(function() return game:HttpGet(url) end)
+if not okG then error("gagal ambil daftar server: " .. tostring(body)) end
+local data = HttpService:JSONDecode(body)
+for _, sv in ipairs(data.data or {}) do
+if sv.id ~= game.JobId and sv.playing and sv.maxPlayers and sv.playing < sv.maxPlayers - 1 then
+table.insert(cands, sv.id)
+end
+end
+cursor = data.nextPageCursor or ""
+if #cands >= 10 or cursor == "" then break end
+end
+if #cands == 0 then error("tidak ada server lain yang cocok") end
+log(("server hop: %d server ketemu"):format(#cands))
+
+-- script otomatis dimuat lagi di server baru (kalau executor support queue_on_teleport)
+local q = queue_on_teleport
+if not q and syn then q = syn.queue_on_teleport end
+if q and CFG.reloadUrl ~= "" then
+pcall(q, ("getgenv().ABYSS_AUTOSTART=%s;getgenv().ABYSS_LOOP=%s;loadstring(game:HttpGet('%s?v='..os.time()))()"):format(tostring(wasRunning), tostring(wasLoop), CFG.reloadUrl))
+else
+log("server hop: queue_on_teleport tidak ada, script harus di-execute lagi")
+end
+
+-- hentikan auto trip sebelum pindah
+running, riding = false, false
+setNoclip(false)
+
+local failed = false
+local failConn = TeleportService.TeleportInitFailed:Connect(function(_, result, msg)
+failed = true
+log("teleport gagal: " .. tostring(msg or result))
+end)
+for n = 1, math.min(#cands, 5) do
+local id = cands[math.random(#cands)]
+failed = false
+log(("server hop: coba server %d/5..."):format(n))
+pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, id, LP) end)
+local t0 = os.clock()
+while os.clock() - t0 < 12 and not failed do task.wait(0.25) end
+end
+failConn:Disconnect()
+error("semua percobaan pindah server gagal")
+end)
+if not ok then log("server hop gagal: " .. tostring(err)) end
+hopping = false
+end)
+end
+
+btnHop.Activated:Connect(hopServer)
+
 btnAfk.Activated:Connect(function()
 antiAfk = not antiAfk
 btnAfk.Text = "ANTI-AFK: " .. (antiAfk and "ON" or "OFF")
@@ -742,6 +827,22 @@ end
 end)
 paint()
 log("siap")
+
+local gx = getgenv and getgenv()
+if gx and gx.ABYSS_AUTOSTART then
+gx.ABYSS_AUTOSTART = nil
+if gx.ABYSS_LOOP then
+loopOn = true
+btnLoop.Text = "LOOP: ON"
+btnLoop.BackgroundColor3 = Color3.fromRGB(46, 110, 60)
+end
+gx.ABYSS_LOOP = nil
+task.spawn(function()
+log("auto-start setelah pindah server...")
+task.wait(5)
+trip()
+end)
+end
 print("[TRIP] script selesai dimuat, UI siap")
 end, function(e) return tostring(e) .. "\n" .. tostring(debug.traceback()) end)
 if not __ok then
